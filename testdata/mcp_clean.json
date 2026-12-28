@@ -1,0 +1,30 @@
+{
+  "mcpServers": {
+    "docs-reader": {
+      "description": "Reads project documentation inside the workspace",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem@0.6.2",
+        "--read-only",
+        "./docs"
+      ],
+      "env": {
+        "LOG_LEVEL": "info"
+      }
+    },
+    "local-sqlite": {
+      "description": "Read-only local SQLite query helper",
+      "command": "uvx",
+      "args": [
+        "mcp-server-sqlite==1.2.0",
+        "--read-only",
+        "--db-path",
+        "./data/catalog.db"
+      ],
+      "env": {
+        "SQLITE_READ_ONLY": "true"
+      }
+    }
+  }
+}
