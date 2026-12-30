@@ -79,11 +79,12 @@ type Report struct {
 	FilesScanned []string  `json:"files_scanned"`
 	Summary      Summary   `json:"summary"`
 	Findings     []Finding `json:"findings"`
-	CTA          CTA       `json:"cta"`
+	CTA          *CTA      `json:"cta,omitempty"`
 }
 
-func defaultCTA() CTA {
-	return CTA{
+// DefaultCTA returns the opt-in remediation CTA block.
+func DefaultCTA() *CTA {
+	return &CTA{
 		Message:      CTAMessage,
 		MCPGateURL:   MCPGateURL,
 		ProofGateURL: ProofGateURL,

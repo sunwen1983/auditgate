@@ -47,91 +47,166 @@ func sampleReport() scanner.Report {
 				Fix:      "Pin exact version.",
 			},
 		},
-		CTA: scanner.CTA{
-			Message:      scanner.CTAMessage,
-			MCPGateURL:   scanner.MCPGateURL,
-			ProofGateURL: scanner.ProofGateURL,
-		},
+	}
+}
+
+func sampleReportWithCTA() scanner.Report {
+	rep := sampleReport()
+	rep.CTA = scanner.DefaultCTA()
+	return rep
+}
+
+func assertNoCTA(t *testing.T, label, content string) {
+	t.Helper()
+	lower := strings.ToLower(content)
+	for _, forbidden := range []string{
+		"mcpgate",
+		"proofgate",
+		"lock these down",
+	} {
+		if strings.Contains(lower, forbidden) {
+			t.Errorf("%s unexpectedly contains CTA text %q:\n%s", label, forbidden, content)
+		}
 	}
 }
 
 func TestWriteTerminal(t *testing.T) {
-	var buf bytes.Buffer
-	if err := report.WriteTerminal(&buf, sampleReport()); err != nil {
-		t.Fatalf("WriteTerminal failed: %v", err)
-	}
-	out := buf.String()
-
-	idxHigh := strings.Index(out, "HIGH")
-	idxMed := strings.Index(out, "MEDIUM")
-	idxLow := strings.Index(out, "LOW")
-	if idxHigh < 0 || idxMed < 0 || idxLow < 0 || !(idxHigh < idxMed && idxMed < idxLow) {
-		t.Fatalf("expected severity sections HIGH < MEDIUM < LOW in terminal output:\n%s", out)
-	}
-	for _, want := range []string{
-		"env.OPENAI_API_KEY = <redacted>",
-		"Use scoped tokens.",
-		"High: 1",
-		"Medium: 1",
-		"Low: 1",
-		"Total: 3",
-		"Lock these down with scoped tokens: https://mcpgate-cloud.fly.dev",
-		"https://github.com/sunwen1983/proofgate",
-	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("terminal output missing %q:\n%s", want, out)
+	t.Run("omits CTA by default", func(t *testing.T) {
+		var buf bytes.Buffer
+		if err := report.WriteTerminal(&buf, sampleReport()); err != nil {
+			t.Fatalf("WriteTerminal failed: %v", err)
 		}
-	}
+		out := buf.String()
+
+		idxHigh := strings.Index(out, "HIGH")
+		idxMed := strings.Index(out, "MEDIUM")
+		idxLow := strings.Index(out, "LOW")
+		if idxHigh < 0 || idxMed < 0 || idxLow < 0 || !(idxHigh < idxMed && idxMed < idxLow) {
+			t.Fatalf("expected severity sections HIGH < MEDIUM < LOW in terminal output:\n%s", out)
+		}
+		for _, want := range []string{
+			"env.OPENAI_API_KEY = <redacted>",
+			"Use scoped tokens.",
+			"High: 1",
+			"Medium: 1",
+			"Low: 1",
+			"Total: 3",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("terminal output missing %q:\n%s", want, out)
+			}
+		}
+		assertNoCTA(t, "default terminal output", out)
+	})
+
+	t.Run("includes CTA when populated", func(t *testing.T) {
+		var buf bytes.Buffer
+		if err := report.WriteTerminal(&buf, sampleReportWithCTA()); err != nil {
+			t.Fatalf("WriteTerminal failed: %v", err)
+		}
+		out := buf.String()
+		for _, want := range []string{
+			"Lock these down with scoped tokens: https://mcpgate-cloud.fly.dev",
+			"ProofGate contract library: https://github.com/sunwen1983/proofgate",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("CTA terminal output missing %q:\n%s", want, out)
+			}
+		}
+	})
 }
 
 func TestWriteJSON(t *testing.T) {
-	var buf bytes.Buffer
-	if err := report.WriteJSON(&buf, sampleReport()); err != nil {
-		t.Fatalf("WriteJSON failed: %v", err)
-	}
-
-	var decoded map[string]any
-	if err := json.Unmarshal(buf.Bytes(), &decoded); err != nil {
-		t.Fatalf("invalid JSON output: %v\n%s", err, buf.String())
-	}
-	for _, key := range []string{"target", "files_scanned", "summary", "findings", "cta"} {
-		if _, ok := decoded[key]; !ok {
-			t.Errorf("JSON output missing top-level key %q", key)
+	t.Run("omits CTA by default", func(t *testing.T) {
+		var buf bytes.Buffer
+		if err := report.WriteJSON(&buf, sampleReport()); err != nil {
+			t.Fatalf("WriteJSON failed: %v", err)
 		}
-	}
-	findings, ok := decoded["findings"].([]any)
-	if !ok || len(findings) != 3 {
-		t.Fatalf("expected 3 findings in JSON, got %#v", decoded["findings"])
-	}
-	cta, ok := decoded["cta"].(map[string]any)
-	if !ok || cta["mcpgate_url"] != "https://mcpgate-cloud.fly.dev" || cta["proofgate_url"] != "https://github.com/sunwen1983/proofgate" {
-		t.Errorf("unexpected CTA object in JSON: %#v", decoded["cta"])
-	}
+		assertNoCTA(t, "default JSON output", buf.String())
+
+		var decoded map[string]any
+		if err := json.Unmarshal(buf.Bytes(), &decoded); err != nil {
+			t.Fatalf("invalid JSON output: %v\n%s", err, buf.String())
+		}
+		for _, key := range []string{"target", "files_scanned", "summary", "findings"} {
+			if _, ok := decoded[key]; !ok {
+				t.Errorf("JSON output missing top-level key %q", key)
+			}
+		}
+		if _, ok := decoded["cta"]; ok {
+			t.Errorf("default JSON output unexpectedly included cta key: %#v", decoded["cta"])
+		}
+		findings, ok := decoded["findings"].([]any)
+		if !ok || len(findings) != 3 {
+			t.Fatalf("expected 3 findings in JSON, got %#v", decoded["findings"])
+		}
+	})
+
+	t.Run("includes CTA when populated", func(t *testing.T) {
+		var buf bytes.Buffer
+		if err := report.WriteJSON(&buf, sampleReportWithCTA()); err != nil {
+			t.Fatalf("WriteJSON failed: %v", err)
+		}
+
+		var decoded map[string]any
+		if err := json.Unmarshal(buf.Bytes(), &decoded); err != nil {
+			t.Fatalf("invalid JSON output: %v\n%s", err, buf.String())
+		}
+		cta, ok := decoded["cta"].(map[string]any)
+		if !ok ||
+			cta["message"] != "Lock these down with scoped tokens: https://mcpgate-cloud.fly.dev" ||
+			cta["mcpgate_url"] != "https://mcpgate-cloud.fly.dev" ||
+			cta["proofgate_url"] != "https://github.com/sunwen1983/proofgate" {
+			t.Errorf("unexpected CTA object in JSON: %#v", decoded["cta"])
+		}
+	})
 }
 
 func TestWriteHTML(t *testing.T) {
-	var buf bytes.Buffer
-	if err := report.WriteHTML(&buf, sampleReport()); err != nil {
-		t.Fatalf("WriteHTML failed: %v", err)
-	}
-	out := buf.String()
-
-	for _, want := range []string{
-		"<!DOCTYPE html>",
-		"<style>",
-		"env.OPENAI_API_KEY = &lt;redacted&gt;",
-		"Lock these down with scoped tokens",
-		"https://mcpgate-cloud.fly.dev",
-		"https://github.com/sunwen1983/proofgate",
-	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("HTML output missing %q", want)
+	t.Run("omits CTA by default", func(t *testing.T) {
+		var buf bytes.Buffer
+		if err := report.WriteHTML(&buf, sampleReport()); err != nil {
+			t.Fatalf("WriteHTML failed: %v", err)
 		}
-	}
-	if strings.Contains(out, "<script>alert(1)</script>") {
-		t.Errorf("HTML output did not escape script tag in finding title")
-	}
-	if strings.Contains(out, "<link rel=\"stylesheet\" href=\"http") || strings.Contains(out, "<script src=\"http") {
-		t.Errorf("HTML output must be self-contained without external scripts/stylesheets")
-	}
+		out := buf.String()
+
+		for _, want := range []string{
+			"<!DOCTYPE html>",
+			"<style>",
+			"env.OPENAI_API_KEY = &lt;redacted&gt;",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("HTML output missing %q", want)
+			}
+		}
+		if strings.Contains(out, "<script>alert(1)</script>") {
+			t.Errorf("HTML output did not escape script tag in finding title")
+		}
+		if strings.Contains(out, "<link rel=\"stylesheet\" href=\"http") || strings.Contains(out, "<script src=\"http") {
+			t.Errorf("HTML output must be self-contained without external scripts/stylesheets")
+		}
+		if strings.Contains(out, `<aside class="cta">`) {
+			t.Errorf("default HTML output unexpectedly included CTA aside block")
+		}
+		assertNoCTA(t, "default HTML output", out)
+	})
+
+	t.Run("includes CTA when populated", func(t *testing.T) {
+		var buf bytes.Buffer
+		if err := report.WriteHTML(&buf, sampleReportWithCTA()); err != nil {
+			t.Fatalf("WriteHTML failed: %v", err)
+		}
+		out := buf.String()
+
+		for _, want := range []string{
+			`<aside class="cta">`,
+			"Lock these down with scoped tokens",
+			"https://mcpgate-cloud.fly.dev",
+			"https://github.com/sunwen1983/proofgate",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("CTA HTML output missing %q", want)
+			}
+		}
+	})
 }

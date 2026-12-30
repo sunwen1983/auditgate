@@ -34,12 +34,26 @@ func assertNoSecret(t *testing.T, label, content string) {
 	}
 }
 
+func assertNoCTA(t *testing.T, label, content string) {
+	t.Helper()
+	lower := strings.ToLower(content)
+	for _, forbidden := range []string{
+		"mcpgate",
+		"proofgate",
+		"lock these down",
+	} {
+		if strings.Contains(lower, forbidden) {
+			t.Errorf("%s unexpectedly contains CTA text %q:\n%s", label, forbidden, content)
+		}
+	}
+}
+
 func TestCLIScanExitCodesAndSecretRedaction(t *testing.T) {
 	t.Run("risky MCP config exits 1 and never leaks secrets across terminal, JSON, and HTML", func(t *testing.T) {
 		htmlPath := filepath.Join(t.TempDir(), "report.html")
 		var stdout, stderr bytes.Buffer
 
-		code := cli.Run([]string{"scan", fixturePath(t, "mcp_risky.json"), "--html", htmlPath}, &stdout, &stderr)
+		code := cli.Run([]string{"scan", fixturePath(t, "mcp_risky.json"), "--cta", "--html", htmlPath}, &stdout, &stderr)
 		if code != 1 {
 			t.Fatalf("expected exit code 1, got %d (stderr: %s)", code, stderr.String())
 		}
@@ -59,10 +73,10 @@ func TestCLIScanExitCodesAndSecretRedaction(t *testing.T) {
 		}
 		assertNoSecret(t, "HTML output", htmlOut)
 
-		// Also verify --json with flag after path
+		// Also verify --json with flags after path
 		stdout.Reset()
 		stderr.Reset()
-		code = cli.Run([]string{"scan", fixturePath(t, "mcp_risky.json"), "--json"}, &stdout, &stderr)
+		code = cli.Run([]string{"scan", fixturePath(t, "mcp_risky.json"), "--json", "--cta"}, &stdout, &stderr)
 		if code != 1 {
 			t.Fatalf("expected exit code 1 for --json, got %d (stderr: %s)", code, stderr.String())
 		}
@@ -84,7 +98,7 @@ func TestCLIScanExitCodesAndSecretRedaction(t *testing.T) {
 				Evidence string `json:"evidence"`
 				Fix      string `json:"fix"`
 			} `json:"findings"`
-			CTA struct {
+			CTA *struct {
 				Message      string `json:"message"`
 				MCPGateURL   string `json:"mcpgate_url"`
 				ProofGateURL string `json:"proofgate_url"`
@@ -96,7 +110,7 @@ func TestCLIScanExitCodesAndSecretRedaction(t *testing.T) {
 		if parsed.Summary.High < 1 || parsed.Summary.Total != len(parsed.Findings) {
 			t.Errorf("unexpected JSON summary: %+v (findings=%d)", parsed.Summary, len(parsed.Findings))
 		}
-		if parsed.CTA.MCPGateURL != "https://mcpgate-cloud.fly.dev" {
+		if parsed.CTA == nil || parsed.CTA.MCPGateURL != "https://mcpgate-cloud.fly.dev" {
 			t.Errorf("unexpected CTA mcpgate_url: %+v", parsed.CTA)
 		}
 	})
@@ -149,6 +163,110 @@ func TestCLIScanExitCodesAndSecretRedaction(t *testing.T) {
 		}
 		if stderr.Len() == 0 {
 			t.Errorf("expected usage message on stderr")
+		}
+	})
+}
+
+func TestCLIScanCTAOptIn(t *testing.T) {
+	t.Run("default output omits CTA across terminal, JSON, and HTML", func(t *testing.T) {
+		htmlPath := filepath.Join(t.TempDir(), "default.html")
+		var stdout, stderr bytes.Buffer
+
+		code := cli.Run([]string{"scan", fixturePath(t, "mcp_risky.json"), "--html", htmlPath}, &stdout, &stderr)
+		if code != 1 {
+			t.Fatalf("expected exit code 1, got %d (stderr: %s)", code, stderr.String())
+		}
+		assertNoCTA(t, "default terminal output", stdout.String())
+
+		htmlBytes, err := os.ReadFile(htmlPath)
+		if err != nil {
+			t.Fatalf("expected HTML report at %s: %v", htmlPath, err)
+		}
+		htmlOut := string(htmlBytes)
+		if !strings.Contains(htmlOut, "<!DOCTYPE html>") {
+			t.Errorf("default HTML output missing DOCTYPE")
+		}
+		assertNoCTA(t, "default HTML output", htmlOut)
+
+		stdout.Reset()
+		stderr.Reset()
+		code = cli.Run([]string{"scan", "--json", fixturePath(t, "mcp_risky.json")}, &stdout, &stderr)
+		if code != 1 {
+			t.Fatalf("expected exit code 1 for default --json, got %d (stderr: %s)", code, stderr.String())
+		}
+		jsonOut := stdout.String()
+		assertNoCTA(t, "default JSON output", jsonOut)
+
+		var decoded map[string]any
+		if err := json.Unmarshal([]byte(jsonOut), &decoded); err != nil {
+			t.Fatalf("JSON unmarshal failed: %v\n%s", err, jsonOut)
+		}
+		if _, exists := decoded["cta"]; exists {
+			t.Errorf("default JSON output unexpectedly included cta key: %#v", decoded["cta"])
+		}
+	})
+
+	t.Run("--cta flag restores CTA across terminal, JSON, and HTML", func(t *testing.T) {
+		htmlPath := filepath.Join(t.TempDir(), "cta.html")
+		var stdout, stderr bytes.Buffer
+
+		code := cli.Run([]string{"scan", "--cta", fixturePath(t, "mcp_risky.json"), "--html", htmlPath}, &stdout, &stderr)
+		if code != 1 {
+			t.Fatalf("expected exit code 1, got %d (stderr: %s)", code, stderr.String())
+		}
+		termOut := stdout.String()
+		for _, want := range []string{
+			"Lock these down with scoped tokens: https://mcpgate-cloud.fly.dev",
+			"ProofGate contract library: https://github.com/sunwen1983/proofgate",
+		} {
+			if !strings.Contains(termOut, want) {
+				t.Errorf("--cta terminal output missing %q:\n%s", want, termOut)
+			}
+		}
+
+		htmlBytes, err := os.ReadFile(htmlPath)
+		if err != nil {
+			t.Fatalf("expected HTML report at %s: %v", htmlPath, err)
+		}
+		htmlOut := string(htmlBytes)
+		for _, want := range []string{
+			`<aside class="cta">`,
+			"Lock these down with scoped tokens",
+			"https://mcpgate-cloud.fly.dev",
+			"https://github.com/sunwen1983/proofgate",
+		} {
+			if !strings.Contains(htmlOut, want) {
+				t.Errorf("--cta HTML output missing %q", want)
+			}
+		}
+
+		stdout.Reset()
+		stderr.Reset()
+		code = cli.Run([]string{"scan", "--cta", "--json", fixturePath(t, "mcp_risky.json")}, &stdout, &stderr)
+		if code != 1 {
+			t.Fatalf("expected exit code 1 for --cta --json, got %d (stderr: %s)", code, stderr.String())
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal(stdout.Bytes(), &decoded); err != nil {
+			t.Fatalf("JSON unmarshal failed: %v\n%s", err, stdout.String())
+		}
+		cta, ok := decoded["cta"].(map[string]any)
+		if !ok ||
+			cta["message"] != "Lock these down with scoped tokens: https://mcpgate-cloud.fly.dev" ||
+			cta["mcpgate_url"] != "https://mcpgate-cloud.fly.dev" ||
+			cta["proofgate_url"] != "https://github.com/sunwen1983/proofgate" {
+			t.Errorf("unexpected --cta JSON cta object: %#v", decoded["cta"])
+		}
+	})
+
+	t.Run("help text documents --cta", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		code := cli.Run([]string{"--help"}, &stdout, &stderr)
+		if code != 0 {
+			t.Fatalf("expected exit code 0 for --help, got %d", code)
+		}
+		if !strings.Contains(stdout.String(), "--cta") {
+			t.Errorf("help text missing --cta:\n%s", stdout.String())
 		}
 	})
 }

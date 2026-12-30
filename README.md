@@ -92,9 +92,6 @@ Target: testdata/mcp_risky.json (1 file(s) scanned)
 
 ================================================================
 Summary: High: 8  Medium: 4  Low: 0  Total: 12
-
-Lock these down with scoped tokens: https://mcpgate-cloud.fly.dev
-ProofGate contract library: https://github.com/sunwen1983/proofgate
 ```
 
 ## Install
@@ -125,6 +122,9 @@ auditgate scan ./mcp.json --json
 
 # Export a self-contained dark-theme HTML report
 auditgate scan ./mcp.json --html report.html
+
+# Include optional remediation links (MCPGate / ProofGate) in scan output
+auditgate scan ./mcp.json --cta
 ```
 
 ### Exit Codes (CI-friendly)

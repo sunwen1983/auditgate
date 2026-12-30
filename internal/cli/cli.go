@@ -13,7 +13,7 @@ import (
 const usageText = `AuditGate — static risk scanner for MCP configs and agent skills (SKILL.md)
 
 Usage:
-  auditgate scan <path> [--json] [--html <file>]
+  auditgate scan <path> [--json] [--html <file>] [--cta]
 
 Commands:
   scan <path>    Scan an MCP config JSON, a SKILL.md file, or a directory containing either
@@ -21,6 +21,7 @@ Commands:
 Flags:
   --json         Output machine-readable JSON to stdout
   --html <file>  Write a self-contained dark-theme HTML report to <file>
+  --cta          Include optional remediation links in scan output
   -h, --help     Show this help text
 
 Exit codes:
@@ -50,9 +51,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 
 func runScan(args []string, stdout, stderr io.Writer) int {
 	var (
-		jsonOut  bool
-		htmlPath string
-		targets  []string
+		jsonOut    bool
+		includeCTA bool
+		htmlPath   string
+		targets    []string
 	)
 
 	for i := 0; i < len(args); i++ {
@@ -63,6 +65,8 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 			return 0
 		case arg == "--json":
 			jsonOut = true
+		case arg == "--cta":
+			includeCTA = true
 		case arg == "--html":
 			if i+1 >= len(args) {
 				fmt.Fprintln(stderr, "auditgate: --html requires a file path")
@@ -93,6 +97,9 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintf(stderr, "auditgate: %v\n", err)
 		return 2
+	}
+	if includeCTA {
+		rep.CTA = scanner.DefaultCTA()
 	}
 
 	if htmlPath != "" {

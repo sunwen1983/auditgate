@@ -14,7 +14,6 @@ func Scan(path string) (Report, error) {
 		Target:       path,
 		FilesScanned: make([]string, 0, len(targets)),
 		Findings:     make([]Finding, 0),
-		CTA:          defaultCTA(),
 	}
 
 	for _, t := range targets {

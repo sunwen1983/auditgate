@@ -46,7 +46,7 @@ func groupBySeverity(findings []scanner.Finding) []severityGroup {
 }
 
 // WriteTerminal renders a human-readable report grouped by severity with summary
-// counts and the remediation CTA block.
+// counts and an optional remediation CTA block when present.
 func WriteTerminal(w io.Writer, rep scanner.Report) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "AuditGate Risk Report\n")
@@ -75,8 +75,10 @@ func WriteTerminal(w io.Writer, rep scanner.Report) error {
 	fmt.Fprintf(&b, "%s\n", strings.Repeat("=", 64))
 	fmt.Fprintf(&b, "Summary: High: %d  Medium: %d  Low: %d  Total: %d\n",
 		rep.Summary.High, rep.Summary.Medium, rep.Summary.Low, rep.Summary.Total)
-	fmt.Fprintf(&b, "\n%s\n", rep.CTA.Message)
-	fmt.Fprintf(&b, "ProofGate contract library: %s\n", rep.CTA.ProofGateURL)
+	if rep.CTA != nil {
+		fmt.Fprintf(&b, "\n%s\n", rep.CTA.Message)
+		fmt.Fprintf(&b, "ProofGate contract library: %s\n", rep.CTA.ProofGateURL)
+	}
 
 	_, err := io.WriteString(w, b.String())
 	return err
@@ -205,6 +207,7 @@ var htmlTmpl = template.Must(template.New("report").Parse(`<!DOCTYPE html>
     color: var(--ok);
     margin-bottom: 1.5rem;
   }
+{{- if .Report.CTA}}
   .cta {
     margin-top: 2rem;
     background: var(--surface);
@@ -213,6 +216,7 @@ var htmlTmpl = template.Must(template.New("report").Parse(`<!DOCTYPE html>
     padding: 1.2rem 1.3rem;
   }
   .cta p { margin: 0.3rem 0; }
+{{- end}}
   a { color: var(--accent); text-decoration: none; }
   a:hover { text-decoration: underline; }
   footer { margin-top: 1.5rem; color: var(--muted); font-size: 0.82rem; }
@@ -252,11 +256,13 @@ var htmlTmpl = template.Must(template.New("report").Parse(`<!DOCTYPE html>
   </section>
   {{end}}
   {{end}}
+{{- if .Report.CTA}}
 
   <aside class="cta">
     <p><strong>Lock these down with scoped tokens:</strong> <a href="{{.Report.CTA.MCPGateURL}}">{{.Report.CTA.MCPGateURL}}</a></p>
     <p><strong>ProofGate contract library:</strong> <a href="{{.Report.CTA.ProofGateURL}}">{{.Report.CTA.ProofGateURL}}</a></p>
   </aside>
+{{- end}}
 
   <footer>Static analysis of MCP configs and SKILL.md files by AuditGate. Does not execute servers; not a guarantee of runtime safety.</footer>
 </div>

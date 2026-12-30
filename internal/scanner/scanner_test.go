@@ -401,3 +401,13 @@ func TestScanAllChecksReachableAndCleanFixturesZeroFindings(t *testing.T) {
 		t.Errorf("summary total mismatch: %+v", rep.Summary)
 	}
 }
+
+func TestScanOmitsCTAByDefault(t *testing.T) {
+	rep, err := scanner.Scan(fixturePath(t, "mcp_risky.json"))
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	if rep.CTA != nil {
+		t.Fatalf("expected nil CTA from default Scan, got %+v", rep.CTA)
+	}
+}
