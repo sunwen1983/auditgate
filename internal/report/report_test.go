@@ -210,3 +210,78 @@ func TestWriteHTML(t *testing.T) {
 		}
 	})
 }
+
+func TestWriteDiffScopeReceipt(t *testing.T) {
+	rep := scanner.Report{
+		Target:       ".",
+		FilesScanned: []string{"pkg/calc.go", "other/old.go"},
+		Summary:      scanner.Summary{High: 1, Info: 1, Total: 2},
+		Findings: []scanner.Finding{
+			{
+				Check:    scanner.CheckDiffScope,
+				Severity: scanner.SeverityHigh,
+				File:     "other/old.go",
+				Title:    "Out-of-scope file deleted: other/old.go",
+				Evidence: "deleted outside scope (10 line(s) removed)",
+				Fix:      "Restore other/old.go.",
+			},
+			{
+				Check:    scanner.CheckDiffScope,
+				Severity: scanner.SeverityInfo,
+				File:     "pkg/calc.go",
+				Target:   "OldHelper",
+				Title:    `Deleted func "OldHelper" in pkg/calc.go`,
+				Evidence: `go func "OldHelper" removed within scope`,
+				Fix:      "Verify removal was intentional.",
+			},
+		},
+		Receipt: &scanner.DiffScopeReceipt{
+			Base:   "HEAD",
+			Scopes: []string{"pkg/**"},
+			DeletedFiles: []scanner.DeletedFile{
+				{Path: "other/old.go", LinesRemoved: 10, InScope: false},
+			},
+			DeletedSymbols: []scanner.DeletedSymbol{
+				{File: "pkg/calc.go", Name: "OldHelper", Kind: "func", Language: "go", InScope: true},
+			},
+			DeletedTests:      []scanner.DeletedTest{},
+			OutOfScopeChanges: []scanner.OutOfScopeChange{{Path: "other/old.go", Status: "deleted", LinesRemoved: 10}},
+			UntrackedFiles:    []string{"notes.txt"},
+		},
+	}
+
+	var termBuf bytes.Buffer
+	if err := report.WriteTerminal(&termBuf, rep); err != nil {
+		t.Fatalf("WriteTerminal failed: %v", err)
+	}
+	termOut := termBuf.String()
+	for _, want := range []string{
+		"AuditGate Diff-Scope Receipt",
+		"Deleted Files",
+		"other/old.go",
+		"Deleted Symbols",
+		"OldHelper",
+		"Deleted Tests",
+		"Out-of-Scope Changes",
+		"Untracked Additions",
+		"notes.txt",
+		"[HIGH]",
+		"[INFO]",
+		"Info: 1",
+	} {
+		if !strings.Contains(termOut, want) {
+			t.Errorf("receipt terminal output missing %q:\n%s", want, termOut)
+		}
+	}
+	assertNoCTA(t, "receipt terminal", termOut)
+
+	var htmlBuf bytes.Buffer
+	if err := report.WriteHTML(&htmlBuf, rep); err != nil {
+		t.Fatalf("WriteHTML failed: %v", err)
+	}
+	htmlOut := htmlBuf.String()
+	if !strings.Contains(htmlOut, "INFO (1)") || !strings.Contains(htmlOut, "OldHelper") {
+		t.Errorf("HTML output missing INFO finding for OldHelper")
+	}
+	assertNoCTA(t, "receipt HTML", htmlOut)
+}

@@ -31,6 +31,11 @@ func Scan(path string) (Report, error) {
 		rep.Findings = append(rep.Findings, f...)
 	}
 
+	finalizeReport(&rep)
+	return rep, nil
+}
+
+func finalizeReport(rep *Report) {
 	sort.SliceStable(rep.Findings, func(i, j int) bool {
 		a, b := rep.Findings[i], rep.Findings[j]
 		if a.Severity.Rank() != b.Severity.Rank() {
@@ -42,9 +47,13 @@ func Scan(path string) (Report, error) {
 		if a.Line != b.Line {
 			return a.Line < b.Line
 		}
-		return a.Check < b.Check
+		if a.Check != b.Check {
+			return a.Check < b.Check
+		}
+		return a.Title < b.Title
 	})
 
+	rep.Summary = Summary{}
 	for _, f := range rep.Findings {
 		switch f.Severity {
 		case SeverityHigh:
@@ -53,8 +62,9 @@ func Scan(path string) (Report, error) {
 			rep.Summary.Medium++
 		case SeverityLow:
 			rep.Summary.Low++
+		case SeverityInfo:
+			rep.Summary.Info++
 		}
 	}
 	rep.Summary.Total = len(rep.Findings)
-	return rep, nil
 }

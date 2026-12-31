@@ -380,7 +380,8 @@ func TestScanAllChecksReachableAndCleanFixturesZeroFindings(t *testing.T) {
 	}
 
 	// Reachability: scanning testdata/ directory must discover both MCP configs
-	// and SKILL.md files and produce at least one finding for EVERY registered check.
+	// and SKILL.md files, and running ScanDiffScope on a fixture repo must exercise
+	// CheckDiffScope, producing at least one finding for EVERY registered check in AllChecks().
 	rep, err := scanner.Scan(fixturePath(t, "."))
 	if err != nil {
 		t.Fatalf("Scan(testdata) failed: %v", err)
@@ -392,12 +393,50 @@ func TestScanAllChecksReachableAndCleanFixturesZeroFindings(t *testing.T) {
 	for _, f := range rep.Findings {
 		seen[f.Check]++
 	}
+
+	diffRepo := initFixtureRepo(t, map[string]string{
+		"pkg/a.go":   "package pkg\n\nfunc Keep() {}\n",
+		"other/b.go": "package other\n\nfunc Secret() {}\n",
+	})
+	cleanDiff, err := scanner.ScanDiffScope(scanner.DiffScopeOptions{
+		RepoDir: diffRepo,
+		Base:    "HEAD",
+		Scopes:  []string{"pkg/**"},
+	})
+	if err != nil {
+		t.Fatalf("ScanDiffScope clean fixture failed: %v", err)
+	}
+	if cleanDiff.Summary.High != 0 || cleanDiff.Summary.Total != 0 {
+		t.Errorf("expected 0 findings for clean diff-scope fixture, got %+v", cleanDiff.Summary)
+	}
+	if err := os.Remove(filepath.Join(diffRepo, "other", "b.go")); err != nil {
+		t.Fatal(err)
+	}
+	riskyDiff, err := scanner.ScanDiffScope(scanner.DiffScopeOptions{
+		RepoDir: diffRepo,
+		Base:    "HEAD",
+		Scopes:  []string{"pkg/**"},
+	})
+	if err != nil {
+		t.Fatalf("ScanDiffScope risky fixture failed: %v", err)
+	}
+	for _, f := range riskyDiff.Findings {
+		seen[f.Check]++
+	}
+
+	hasDiffScopeRegistered := false
 	for _, check := range scanner.AllChecks() {
+		if check == scanner.CheckDiffScope {
+			hasDiffScopeRegistered = true
+		}
 		if seen[check] == 0 {
-			t.Errorf("check %q is not reachable through scanner.Scan(testdata): 0 findings", check)
+			t.Errorf("check %q is not reachable through production scan paths: 0 findings", check)
 		}
 	}
-	if rep.Summary.Total != rep.Summary.High+rep.Summary.Medium+rep.Summary.Low {
+	if !hasDiffScopeRegistered {
+		t.Errorf("expected %q to be registered in scanner.AllChecks()", scanner.CheckDiffScope)
+	}
+	if rep.Summary.Total != rep.Summary.High+rep.Summary.Medium+rep.Summary.Low+rep.Summary.Info {
 		t.Errorf("summary total mismatch: %+v", rep.Summary)
 	}
 }

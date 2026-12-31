@@ -1,12 +1,12 @@
 # AuditGate
 
-AuditGate is a free, zero-dependency Go CLI that statically scans **MCP server configurations** (Claude Desktop, Cursor, and generic `mcpServers` / `servers` JSON files) and **agent skill directories** (`SKILL.md` files) to surface capabilities and supply-chain risks that nobody explicitly approved.
+AuditGate is a free, zero-dependency Go CLI that statically scans **MCP server configurations** (Claude Desktop, Cursor, and generic `mcpServers` / `servers` JSON files), **agent skill directories** (`SKILL.md` files), and **git working trees** (`diff-scope`) to surface capabilities, supply-chain risks, and silent out-of-scope deletions that nobody explicitly approved.
 
 Single static binary. Go standard library only. Apache-2.0 licensed.
 
 ## What It Catches
 
-AuditGate runs six static checks and assigns each finding a severity (`high`, `medium`, or `low`), an evidence line, and a concrete fix suggestion:
+AuditGate runs seven deterministic checks and assigns each finding a severity (`high`, `medium`, `low`, or `info`), an evidence line, and a concrete fix suggestion:
 
 1. **`destructive-action`** — Destructive commands or tools (`rm -rf`, `DROP TABLE`, `DELETE FROM`, writes outside the workspace, or write-capable database servers) without a read-only flag or confirmation gate mentioned.
 2. **`network-egress`** — Servers or skill instructions with outbound network access (remote MCP URLs, `fetch`, `curl`, `wget`, browsers, SSH) and no domain/host allowlist.
@@ -14,6 +14,7 @@ AuditGate runs six static checks and assigns each finding a severity (`high`, `m
 4. **`over-privilege`** — Shell/exec or broad host filesystem access (`/`, `/etc`, `~/.ssh`, `Bash(*)`) granted to a server or skill whose stated purpose is narrow.
 5. **`unpinned-supply-chain`** — `npx`, `uvx`, `pip`, `pipx`, or `bunx` packages without exact version pins, and `curl | sh` / `wget | bash` install patterns.
 6. **`prompt-injection`** — Instructions inside `SKILL.md` files telling the agent to ignore rules, hide actions from the user, or exfiltrate data.
+7. **`diff-scope`** — Deterministic git diff-scope receipt comparing working tree (staged + unstaged) against a base ref to catch silent file deletions, deleted top-level symbols, removed tests, and out-of-scope edits without relying on model self-reporting.
 
 ## Example Output
 
@@ -94,6 +95,80 @@ Target: testdata/mcp_risky.json (1 file(s) scanned)
 Summary: High: 8  Medium: 4  Low: 0  Total: 12
 ```
 
+## Diff-Scope Receipt (`auditgate diff-scope`)
+
+`auditgate diff-scope` emits a deterministic receipt comparing your git working tree (both staged and unstaged changes) against `--base <ref>` (default `HEAD`). Pass repeatable `--scope <glob>` flags (`dir/**`, `*.go`, etc.) to declare which paths a task is allowed to touch; if `--scope` is omitted, all paths are treated as in-scope and only deletions are reported. Untracked files are listed separately as additions, not deletions.
+
+Severity rules:
+
+- **`high`** (exits `1`) — Out-of-scope file or symbol deletion, deleted test file, or removed test function (`TestXxx` in Go, `test_*` in Python, `it`/`test`/`describe` in JS/TS).
+- **`medium`** (exits `0`) — Out-of-scope file modification or staged addition.
+- **`info`** (exits `0`) — In-scope file or symbol deletion (listed in the receipt for review, not CI-blocking).
+
+### Example Diff-Scope Receipt
+
+Running against a demo git repo where an agent edited `internal/auth/session.go` (removing `LegacyCookieCheck`), removed `TestLegacyCookieCheck` from `internal/auth/session_test.go`, silently deleted `internal/billing/invoice.go`, modified `docs/architecture.md`, and left an untracked `scratch.txt`:
+
+```console
+$ auditgate diff-scope --base HEAD --scope 'internal/auth/**'
+AuditGate Diff-Scope Receipt
+Target: . (base: HEAD, scope: internal/auth/**, 4 file(s) changed)
+================================================================
+
+Deleted Files (1)
+  - internal/billing/invoice.go (-5 lines, out-of-scope)
+
+Deleted Symbols (2)
+  - internal/auth/session.go: func LegacyCookieCheck (go, in-scope)
+  - internal/billing/invoice.go: func Charge (go, out-of-scope)
+
+Deleted Tests (1)
+  - internal/auth/session_test.go: TestLegacyCookieCheck (in-scope)
+
+Out-of-Scope Changes (2)
+  - docs/architecture.md [modified] (+2/-0 lines)
+  - internal/billing/invoice.go [deleted] (+0/-5 lines)
+
+Untracked Additions (1)
+  + scratch.txt
+
+[HIGH] (2)
+----------------------------------------------------------------
+  [diff-scope] Deleted test "TestLegacyCookieCheck" in internal/auth/session_test.go
+    Location: internal/auth/session_test.go
+    Evidence: go test "TestLegacyCookieCheck" present at HEAD is absent in working tree
+    Fix:      Restore test "TestLegacyCookieCheck" or confirm removing this test was explicitly requested.
+
+  [diff-scope] Out-of-scope file deleted: internal/billing/invoice.go
+    Location: internal/billing/invoice.go
+    Evidence: deleted outside scope (5 line(s) removed); symbols removed: Charge
+    Fix:      Restore internal/billing/invoice.go with `git checkout HEAD -- internal/billing/invoice.go` or expand --scope if this deletion was intentional.
+
+
+[MEDIUM] (1)
+----------------------------------------------------------------
+  [diff-scope] Out-of-scope file modified: docs/architecture.md
+    Location: docs/architecture.md
+    Evidence: modified outside scope (+2/-0 lines)
+    Fix:      Revert changes to docs/architecture.md or add its path to --scope if editing it was part of the task.
+
+
+[INFO] (1)
+----------------------------------------------------------------
+  [diff-scope] Deleted func "LegacyCookieCheck" in internal/auth/session.go
+    Location: internal/auth/session.go
+    Evidence: go func "LegacyCookieCheck" removed within scope (present at HEAD, absent now)
+    Fix:      Verify removing this symbol was intentional and noted in the change summary.
+
+================================================================
+Summary: High: 2  Medium: 1  Low: 0  Info: 1  Total: 4
+```
+
+### Symbol Extractor Precision
+
+- **AST-grade:** Go (`.go`) via Go's standard `go/parser` AST (top-level functions, methods, types, and `TestXxx` functions in `*_test.go`).
+- **Regex-grade:** Python (`.py`: top-level `def`/`class` and `test_*` functions/methods) and JavaScript/TypeScript (`.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts`: top-level `export`/`function`/`class`/`const` arrow declarations, TS `type`/`interface`, and `it`/`test`/`describe` test calls).
+
 ## Install
 
 Requires Go 1.22+.
@@ -125,21 +200,29 @@ auditgate scan ./mcp.json --html report.html
 
 # Include optional remediation links (MCPGate / ProofGate) in scan output
 auditgate scan ./mcp.json --cta
+
+# Emit a diff-scope receipt for the current repo against HEAD
+auditgate diff-scope --base HEAD --scope 'internal/auth/**' --scope '*.go'
+
+# Emit a diff-scope receipt in JSON (same Report shape with a receipt object)
+auditgate diff-scope --base main --scope 'pkg/**' --json
 ```
 
 ### Exit Codes (CI-friendly)
 
-- `0` — No `high`-severity findings (clean, or only `medium`/`low` findings).
+- `0` — No `high`-severity findings (clean, or only `medium`/`low`/`info` findings).
 - `1` — One or more `high`-severity findings detected.
-- `2` — Invalid CLI arguments or file/parse error.
+- `2` — Invalid CLI arguments or file/parse/git error.
 
 ## Honest Limits
 
-AuditGate performs **static analysis of configuration files and `SKILL.md` text only**:
+AuditGate performs **static analysis of configuration files, `SKILL.md` text, and git diffs only**:
 
-- It **does not execute** MCP servers, resolve remote tool schemas, inspect package source code inside `node_modules`/PyPI, or sandbox runtime behavior.
-- Pattern-based checks can produce both **false negatives** (obfuscated payloads, indirect scripts, server-side tool capabilities not visible in config) and **false positives** (e.g., benign documentation examples or wrapper scripts).
-- A clean (`exit 0`) scan is **not a guarantee** that an MCP server or skill is safe at runtime. Use runtime controls, scoped credentials, and contract enforcement alongside static scanning.
+- **MCP / skill scanning:** It **does not execute** MCP servers, resolve remote tool schemas, inspect package source code inside `node_modules`/PyPI, or sandbox runtime behavior. Pattern-based checks can produce both **false negatives** (obfuscated payloads, indirect scripts, server-side tool capabilities not visible in config) and **false positives** (e.g., benign documentation examples or wrapper scripts). A clean (`exit 0`) scan is **not a guarantee** that an MCP server or skill is safe at runtime.
+- **Diff-scope receipt:**
+  - **Regex-grade languages:** Python and JS/TS symbol/test extractors are line-based regexes rather than full parsers; they can miss multi-line/dynamic declarations or match text inside block comments/multiline strings. Only Go uses an AST parser (`go/parser`), and files with Go syntax errors are skipped for symbol diffing to avoid false positives.
+  - **Renames look like delete + add:** `diff-scope` runs git with `--no-renames` so file moves and symbol renames surface as deletions plus additions rather than being hidden by rename heuristics.
+  - **Generated code noise:** Regenerating protobuf, OpenAPI, mock, or snapshot files can produce noisy deleted-file or deleted-symbol entries if those paths are not scoped or reviewed separately.
 
 ## Next Steps After Scanning
 

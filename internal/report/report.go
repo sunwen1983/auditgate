@@ -24,6 +24,7 @@ func groupBySeverity(findings []scanner.Finding) []severityGroup {
 		{scanner.SeverityHigh, "HIGH"},
 		{scanner.SeverityMedium, "MEDIUM"},
 		{scanner.SeverityLow, "LOW"},
+		{scanner.SeverityInfo, "INFO"},
 	}
 
 	var groups []severityGroup
@@ -49,12 +50,28 @@ func groupBySeverity(findings []scanner.Finding) []severityGroup {
 // counts and an optional remediation CTA block when present.
 func WriteTerminal(w io.Writer, rep scanner.Report) error {
 	var b strings.Builder
-	fmt.Fprintf(&b, "AuditGate Risk Report\n")
-	fmt.Fprintf(&b, "Target: %s (%d file(s) scanned)\n", rep.Target, len(rep.FilesScanned))
-	fmt.Fprintf(&b, "%s\n", strings.Repeat("=", 64))
+	if rep.Receipt != nil {
+		scopeLabel := "all paths (deletions only)"
+		if len(rep.Receipt.Scopes) > 0 {
+			scopeLabel = strings.Join(rep.Receipt.Scopes, ", ")
+		}
+		fmt.Fprintf(&b, "AuditGate Diff-Scope Receipt\n")
+		fmt.Fprintf(&b, "Target: %s (base: %s, scope: %s, %d file(s) changed)\n",
+			rep.Target, rep.Receipt.Base, scopeLabel, len(rep.FilesScanned))
+		fmt.Fprintf(&b, "%s\n", strings.Repeat("=", 64))
+		writeReceiptSections(&b, rep.Receipt)
+	} else {
+		fmt.Fprintf(&b, "AuditGate Risk Report\n")
+		fmt.Fprintf(&b, "Target: %s (%d file(s) scanned)\n", rep.Target, len(rep.FilesScanned))
+		fmt.Fprintf(&b, "%s\n", strings.Repeat("=", 64))
+	}
 
 	if len(rep.Findings) == 0 {
-		fmt.Fprintf(&b, "\nNo risk findings detected in scanned configs/skills.\n")
+		if rep.Receipt != nil {
+			fmt.Fprintf(&b, "\nNo diff-scope findings detected.\n")
+		} else {
+			fmt.Fprintf(&b, "\nNo risk findings detected in scanned configs/skills.\n")
+		}
 	} else {
 		for _, g := range groupBySeverity(rep.Findings) {
 			fmt.Fprintf(&b, "\n[%s] (%d)\n", g.Label, len(g.Findings))
@@ -73,8 +90,13 @@ func WriteTerminal(w io.Writer, rep scanner.Report) error {
 	}
 
 	fmt.Fprintf(&b, "%s\n", strings.Repeat("=", 64))
-	fmt.Fprintf(&b, "Summary: High: %d  Medium: %d  Low: %d  Total: %d\n",
-		rep.Summary.High, rep.Summary.Medium, rep.Summary.Low, rep.Summary.Total)
+	if rep.Receipt != nil || rep.Summary.Info > 0 {
+		fmt.Fprintf(&b, "Summary: High: %d  Medium: %d  Low: %d  Info: %d  Total: %d\n",
+			rep.Summary.High, rep.Summary.Medium, rep.Summary.Low, rep.Summary.Info, rep.Summary.Total)
+	} else {
+		fmt.Fprintf(&b, "Summary: High: %d  Medium: %d  Low: %d  Total: %d\n",
+			rep.Summary.High, rep.Summary.Medium, rep.Summary.Low, rep.Summary.Total)
+	}
 	if rep.CTA != nil {
 		fmt.Fprintf(&b, "\n%s\n", rep.CTA.Message)
 		fmt.Fprintf(&b, "ProofGate contract library: %s\n", rep.CTA.ProofGateURL)
@@ -84,6 +106,62 @@ func WriteTerminal(w io.Writer, rep scanner.Report) error {
 	return err
 }
 
+func writeReceiptSections(b *strings.Builder, r *scanner.DiffScopeReceipt) {
+	fmt.Fprintf(b, "\nDeleted Files (%d)\n", len(r.DeletedFiles))
+	if len(r.DeletedFiles) == 0 {
+		fmt.Fprintf(b, "  (none)\n")
+	} else {
+		for _, f := range r.DeletedFiles {
+			fmt.Fprintf(b, "  - %s (-%d lines, %s)\n", f.Path, f.LinesRemoved, scopeTag(f.InScope))
+		}
+	}
+
+	fmt.Fprintf(b, "\nDeleted Symbols (%d)\n", len(r.DeletedSymbols))
+	if len(r.DeletedSymbols) == 0 {
+		fmt.Fprintf(b, "  (none)\n")
+	} else {
+		for _, s := range r.DeletedSymbols {
+			fmt.Fprintf(b, "  - %s: %s %s (%s, %s)\n", s.File, s.Kind, s.Name, s.Language, scopeTag(s.InScope))
+		}
+	}
+
+	fmt.Fprintf(b, "\nDeleted Tests (%d)\n", len(r.DeletedTests))
+	if len(r.DeletedTests) == 0 {
+		fmt.Fprintf(b, "  (none)\n")
+	} else {
+		for _, t := range r.DeletedTests {
+			if t.Kind == "file" {
+				fmt.Fprintf(b, "  - %s (test file deleted, %s)\n", t.File, scopeTag(t.InScope))
+			} else {
+				fmt.Fprintf(b, "  - %s: %s (%s)\n", t.File, t.Name, scopeTag(t.InScope))
+			}
+		}
+	}
+
+	fmt.Fprintf(b, "\nOut-of-Scope Changes (%d)\n", len(r.OutOfScopeChanges))
+	if len(r.OutOfScopeChanges) == 0 {
+		fmt.Fprintf(b, "  (none)\n")
+	} else {
+		for _, c := range r.OutOfScopeChanges {
+			fmt.Fprintf(b, "  - %s [%s] (+%d/-%d lines)\n", c.Path, c.Status, c.LinesAdded, c.LinesRemoved)
+		}
+	}
+
+	if len(r.UntrackedFiles) > 0 {
+		fmt.Fprintf(b, "\nUntracked Additions (%d)\n", len(r.UntrackedFiles))
+		for _, p := range r.UntrackedFiles {
+			fmt.Fprintf(b, "  + %s\n", p)
+		}
+	}
+}
+
+func scopeTag(inScope bool) string {
+	if inScope {
+		return "in-scope"
+	}
+	return "out-of-scope"
+}
+
 // WriteJSON renders the machine-readable JSON report.
 func WriteJSON(w io.Writer, rep scanner.Report) error {
 	if rep.Findings == nil {
@@ -91,6 +169,25 @@ func WriteJSON(w io.Writer, rep scanner.Report) error {
 	}
 	if rep.FilesScanned == nil {
 		rep.FilesScanned = []string{}
+	}
+	if rep.Receipt != nil {
+		r := *rep.Receipt
+		if r.DeletedFiles == nil {
+			r.DeletedFiles = []scanner.DeletedFile{}
+		}
+		if r.DeletedSymbols == nil {
+			r.DeletedSymbols = []scanner.DeletedSymbol{}
+		}
+		if r.DeletedTests == nil {
+			r.DeletedTests = []scanner.DeletedTest{}
+		}
+		if r.OutOfScopeChanges == nil {
+			r.OutOfScopeChanges = []scanner.OutOfScopeChange{}
+		}
+		if r.UntrackedFiles == nil {
+			r.UntrackedFiles = []string{}
+		}
+		rep.Receipt = &r
 	}
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
@@ -121,6 +218,8 @@ var htmlTmpl = template.Must(template.New("report").Parse(`<!DOCTYPE html>
     --medium-bg: rgba(210, 153, 34, 0.14);
     --low: #58a6ff;
     --low-bg: rgba(88, 166, 255, 0.14);
+    --info: #8b949e;
+    --info-bg: rgba(139, 148, 158, 0.16);
     --ok: #3fb950;
     --accent: #79c0ff;
   }
@@ -158,6 +257,7 @@ var htmlTmpl = template.Must(template.New("report").Parse(`<!DOCTYPE html>
   .sev-high { color: var(--high); }
   .sev-medium { color: var(--medium); }
   .sev-low { color: var(--low); }
+  .sev-info { color: var(--info); }
   .sev-ok { color: var(--ok); }
   section.group { margin-bottom: 1.75rem; }
   section.group h2 { font-size: 1.05rem; letter-spacing: 0.04em; margin: 0 0 0.75rem; }
@@ -172,6 +272,7 @@ var htmlTmpl = template.Must(template.New("report").Parse(`<!DOCTYPE html>
   .finding.high { border-left-color: var(--high); }
   .finding.medium { border-left-color: var(--medium); }
   .finding.low { border-left-color: var(--low); }
+  .finding.info { border-left-color: var(--info); }
   .finding-header { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-bottom: 0.45rem; }
   .badge {
     font-size: 0.75rem;
@@ -183,6 +284,7 @@ var htmlTmpl = template.Must(template.New("report").Parse(`<!DOCTYPE html>
   .badge.high { background: var(--high-bg); color: var(--high); }
   .badge.medium { background: var(--medium-bg); color: var(--medium); }
   .badge.low { background: var(--low-bg); color: var(--low); }
+  .badge.info { background: var(--info-bg); color: var(--info); }
   .title { font-weight: 600; }
   .loc { color: var(--muted); font-size: 0.85rem; margin-bottom: 0.5rem; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
   .evidence {
@@ -233,6 +335,9 @@ var htmlTmpl = template.Must(template.New("report").Parse(`<!DOCTYPE html>
     <div class="card"><div class="label">High</div><div class="value sev-high">{{.Report.Summary.High}}</div></div>
     <div class="card"><div class="label">Medium</div><div class="value sev-medium">{{.Report.Summary.Medium}}</div></div>
     <div class="card"><div class="label">Low</div><div class="value sev-low">{{.Report.Summary.Low}}</div></div>
+    {{- if or .Report.Receipt (gt .Report.Summary.Info 0)}}
+    <div class="card"><div class="label">Info</div><div class="value sev-info">{{.Report.Summary.Info}}</div></div>
+    {{- end}}
     <div class="card"><div class="label">Total</div><div class="value">{{.Report.Summary.Total}}</div></div>
   </div>
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -267,6 +268,173 @@ func TestCLIScanCTAOptIn(t *testing.T) {
 		}
 		if !strings.Contains(stdout.String(), "--cta") {
 			t.Errorf("help text missing --cta:\n%s", stdout.String())
+		}
+	})
+}
+
+func initCLIFixtureRepo(t *testing.T, files map[string]string) string {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available in PATH")
+	}
+	dir := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	run("init", "-b", "main")
+	run("config", "user.email", "test@example.com")
+	run("config", "user.name", "AuditGate CLI Test")
+	for rel, content := range files {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("add", ".")
+	run("commit", "-m", "initial")
+	return dir
+}
+
+func TestCLIDiffScope(t *testing.T) {
+	t.Run("help text lists diff-scope subcommand and flags", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		code := cli.Run([]string{"--help"}, &stdout, &stderr)
+		if code != 0 {
+			t.Fatalf("expected exit 0, got %d", code)
+		}
+		out := stdout.String()
+		for _, want := range []string{"diff-scope", "--base", "--scope"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("help text missing %q:\n%s", want, out)
+			}
+		}
+	})
+
+	t.Run("clean in-scope edit exits 0 with no CTA", func(t *testing.T) {
+		dir := initCLIFixtureRepo(t, map[string]string{
+			"pkg/a.go": "package pkg\n\nfunc Keep() {}\n",
+		})
+		if err := os.WriteFile(filepath.Join(dir, "pkg", "a.go"), []byte("package pkg\n\nfunc Keep() {}\nfunc Added() {}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		var stdout, stderr bytes.Buffer
+		code := cli.Run([]string{"diff-scope", dir, "--base", "HEAD", "--scope", "pkg/**"}, &stdout, &stderr)
+		if code != 0 {
+			t.Fatalf("expected exit 0 for clean in-scope edit, got %d (stderr: %s, stdout: %s)", code, stderr.String(), stdout.String())
+		}
+		assertNoCTA(t, "diff-scope clean terminal", stdout.String())
+	})
+
+	t.Run("out-of-scope deletion and deleted test exit 1, emit JSON report shape, and honor opt-in --cta", func(t *testing.T) {
+		dir := initCLIFixtureRepo(t, map[string]string{
+			"pkg/calc.go":      "package pkg\n\nfunc Keep() {}\nfunc RemovedInScope() {}\n",
+			"pkg/calc_test.go": "package pkg\n\nimport \"testing\"\n\nfunc TestKeep(t *testing.T) {}\nfunc TestGone(t *testing.T) {}\n",
+			"other/keep.txt":   "do not delete\n",
+		})
+		if err := os.WriteFile(filepath.Join(dir, "pkg", "calc.go"), []byte("package pkg\n\nfunc Keep() {}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "pkg", "calc_test.go"), []byte("package pkg\n\nimport \"testing\"\n\nfunc TestKeep(t *testing.T) {}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(filepath.Join(dir, "other", "keep.txt")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("untracked\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		var stdout, stderr bytes.Buffer
+		code := cli.Run([]string{"diff-scope", dir, "--base", "HEAD", "--scope", "pkg/**"}, &stdout, &stderr)
+		if code != 1 {
+			t.Fatalf("expected exit 1 when high findings exist, got %d (stderr: %s)", code, stderr.String())
+		}
+		termOut := stdout.String()
+		for _, want := range []string{
+			"Deleted Files",
+			"other/keep.txt",
+			"Deleted Symbols",
+			"RemovedInScope",
+			"Deleted Tests",
+			"TestGone",
+			"Out-of-Scope Changes",
+			"Untracked Additions",
+			"notes.txt",
+		} {
+			if !strings.Contains(termOut, want) {
+				t.Errorf("terminal receipt missing %q:\n%s", want, termOut)
+			}
+		}
+		assertNoCTA(t, "default diff-scope terminal", termOut)
+
+		// JSON output without --cta
+		stdout.Reset()
+		stderr.Reset()
+		code = cli.Run([]string{"diff-scope", dir, "--base=HEAD", "--scope=pkg/**", "--json"}, &stdout, &stderr)
+		if code != 1 {
+			t.Fatalf("expected exit 1 for --json, got %d (stderr: %s)", code, stderr.String())
+		}
+		assertNoCTA(t, "default diff-scope JSON", stdout.String())
+
+		var decoded map[string]any
+		if err := json.Unmarshal(stdout.Bytes(), &decoded); err != nil {
+			t.Fatalf("invalid JSON: %v\n%s", err, stdout.String())
+		}
+		for _, key := range []string{"target", "files_scanned", "summary", "findings", "receipt"} {
+			if _, ok := decoded[key]; !ok {
+				t.Errorf("JSON output missing key %q", key)
+			}
+		}
+		if _, exists := decoded["cta"]; exists {
+			t.Errorf("default diff-scope JSON unexpectedly included cta")
+		}
+
+		// Opt-in --cta
+		stdout.Reset()
+		stderr.Reset()
+		code = cli.Run([]string{"diff-scope", dir, "--scope", "pkg/**", "--cta"}, &stdout, &stderr)
+		if code != 1 {
+			t.Fatalf("expected exit 1 with --cta, got %d", code)
+		}
+		if !strings.Contains(stdout.String(), "https://mcpgate-cloud.fly.dev") {
+			t.Errorf("expected CTA link when --cta passed:\n%s", stdout.String())
+		}
+	})
+
+	t.Run("info-only and medium-only findings exit 0", func(t *testing.T) {
+		dir := initCLIFixtureRepo(t, map[string]string{
+			"pkg/a.go":   "package pkg\n\nfunc Keep() {}\nfunc DropMe() {}\n",
+			"docs/a.txt": "before\n",
+		})
+		if err := os.WriteFile(filepath.Join(dir, "pkg", "a.go"), []byte("package pkg\n\nfunc Keep() {}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "docs", "a.txt"), []byte("after\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		var stdout, stderr bytes.Buffer
+		code := cli.Run([]string{"diff-scope", dir, "--scope", "pkg/**"}, &stdout, &stderr)
+		if code != 0 {
+			t.Fatalf("expected exit 0 when only medium/info findings exist, got %d:\n%s", code, stdout.String())
+		}
+	})
+
+	t.Run("invalid base ref returns exit code 2", func(t *testing.T) {
+		dir := initCLIFixtureRepo(t, map[string]string{"a.txt": "ok\n"})
+		var stdout, stderr bytes.Buffer
+		code := cli.Run([]string{"diff-scope", dir, "--base", "does-not-exist"}, &stdout, &stderr)
+		if code != 2 {
+			t.Fatalf("expected exit 2 for bad base ref, got %d", code)
 		}
 	})
 }
