@@ -386,8 +386,8 @@ func TestScanAllChecksReachableAndCleanFixturesZeroFindings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Scan(testdata) failed: %v", err)
 	}
-	if len(rep.FilesScanned) != 5 {
-		t.Errorf("expected 5 fixture files scanned, got %d: %v", len(rep.FilesScanned), rep.FilesScanned)
+	if len(rep.FilesScanned) != 7 {
+		t.Errorf("expected 7 fixture files scanned, got %d: %v", len(rep.FilesScanned), rep.FilesScanned)
 	}
 	seen := make(map[scanner.CheckID]int)
 	for _, f := range rep.Findings {

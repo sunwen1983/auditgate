@@ -15,6 +15,7 @@ type targetKind int
 const (
 	targetMCP targetKind = iota
 	targetSkill
+	targetWorkflow
 )
 
 type scanTarget struct {
@@ -34,7 +35,7 @@ func discoverTargets(root string) ([]scanTarget, error) {
 			return nil, err
 		}
 		if !ok {
-			return nil, fmt.Errorf("unsupported file %q: expected MCP config JSON or SKILL.md", root)
+			return nil, fmt.Errorf("unsupported file %q: expected MCP config JSON, SKILL.md, or GitHub Actions workflow YAML", root)
 		}
 		return []scanTarget{{Path: root, Kind: kind}}, nil
 	}
@@ -69,7 +70,7 @@ func discoverTargets(root string) ([]scanTarget, error) {
 	})
 
 	if len(targets) == 0 {
-		return nil, fmt.Errorf("no MCP config JSON or SKILL.md files found under %q", root)
+		return nil, fmt.Errorf("no MCP config JSON, SKILL.md, or GitHub Actions workflow YAML files found under %q", root)
 	}
 	return targets, nil
 }
@@ -79,7 +80,13 @@ func classifyFile(path string, explicit bool) (targetKind, bool, error) {
 	if strings.EqualFold(base, "SKILL.md") {
 		return targetSkill, true, nil
 	}
-	if strings.EqualFold(filepath.Ext(base), ".json") {
+	ext := strings.ToLower(filepath.Ext(base))
+	if ext == ".yml" || ext == ".yaml" {
+		if explicit || inWorkflowsDir(path) {
+			return targetWorkflow, true, nil
+		}
+	}
+	if ext == ".json" {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return 0, false, fmt.Errorf("read %q: %w", path, err)
@@ -110,4 +117,9 @@ func isMCPConfigJSON(data []byte) bool {
 		}
 	}
 	return false
+}
+
+func inWorkflowsDir(path string) bool {
+	dir := filepath.ToSlash(filepath.Clean(filepath.Dir(path)))
+	return dir == ".github/workflows" || strings.HasSuffix(dir, "/.github/workflows")
 }

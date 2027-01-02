@@ -2,8 +2,9 @@ package scanner
 
 import "sort"
 
-// Scan inspects an MCP config JSON file, a SKILL.md file, or a directory
-// containing either/both, returning a deterministic risk report.
+// Scan inspects an MCP config JSON file, a SKILL.md file, a GitHub Actions
+// workflow YAML file, or a directory containing any of them, returning a
+// deterministic risk report.
 func Scan(path string) (Report, error) {
 	targets, err := discoverTargets(path)
 	if err != nil {
@@ -24,6 +25,8 @@ func Scan(path string) (Report, error) {
 			f, err = scanMCPFile(t.Path)
 		case targetSkill:
 			f, err = scanSkillFile(t.Path)
+		case targetWorkflow:
+			f, err = scanWorkflowFile(t.Path)
 		}
 		if err != nil {
 			return Report{}, err

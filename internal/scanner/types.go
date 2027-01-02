@@ -41,6 +41,7 @@ const (
 	CheckPromptInjection       CheckID = "prompt-injection"
 	CheckDiffScope             CheckID = "diff-scope"
 	CheckKnownMaliciousPackage CheckID = "known-malicious-package"
+	CheckCISpendRisk           CheckID = "ci-spend-risk"
 )
 
 // AllChecks returns every check implemented by AuditGate in canonical order.
@@ -54,6 +55,7 @@ func AllChecks() []CheckID {
 		CheckPromptInjection,
 		CheckDiffScope,
 		CheckKnownMaliciousPackage,
+		CheckCISpendRisk,
 	}
 }
 

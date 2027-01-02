@@ -1,12 +1,12 @@
 # AuditGate
 
-AuditGate is a free, zero-dependency Go CLI that statically scans **MCP server configurations** (Claude Desktop, Cursor, and generic `mcpServers` / `servers` JSON files), **agent skill directories** (`SKILL.md` files), and **git working trees** (`diff-scope`) to surface capabilities, supply-chain risks, and silent out-of-scope deletions that nobody explicitly approved.
+AuditGate is a free, zero-dependency Go CLI that statically scans **MCP server configurations** (Claude Desktop, Cursor, and generic `mcpServers` / `servers` JSON files), **agent skill directories** (`SKILL.md` files), **GitHub Actions workflows** (`.github/workflows/*.yml` / `*.yaml`), and **git working trees** (`diff-scope`) to surface capabilities, supply-chain risks, unbounded CI spend risks, and silent out-of-scope deletions that nobody explicitly approved.
 
 Single static binary. Go standard library only. Apache-2.0 licensed.
 
 ## What It Catches
 
-AuditGate runs eight deterministic checks and assigns each finding a severity (`high`, `medium`, `low`, or `info`), an evidence line, and a concrete fix suggestion:
+AuditGate runs nine deterministic checks and assigns each finding a severity (`high`, `medium`, `low`, or `info`), an evidence line, and a concrete fix suggestion:
 
 1. **`destructive-action`** — Destructive commands or tools (`rm -rf`, `DROP TABLE`, `DELETE FROM`, writes outside the workspace, or write-capable database servers) without a read-only flag or confirmation gate mentioned.
 2. **`network-egress`** — Servers or skill instructions with outbound network access (remote MCP URLs, `fetch`, `curl`, `wget`, browsers, SSH) and no domain/host allowlist.
@@ -16,6 +16,7 @@ AuditGate runs eight deterministic checks and assigns each finding a severity (`
 6. **`prompt-injection`** — Instructions inside `SKILL.md` files telling the agent to ignore rules, hide actions from the user, or exfiltrate data.
 7. **`diff-scope`** — Deterministic git diff-scope receipt comparing working tree (staged + unstaged) against a base ref to catch silent file deletions, deleted top-level symbols, removed tests, and out-of-scope edits without relying on model self-reporting.
 8. **`known-malicious-package`** — Flags MCP servers referencing known malicious packages from the Dec 29–31, 2026 PyPI MCP wallet-stealer campaigns as `high` severity (source: [StepSecurity advisory](https://www.stepsecurity.io/blog/malicious-mcp-packages-pypi-two-wallet-stealer-campaigns)), and warns (`medium`) on unrecognized `mcp-*-kit` impersonation-pattern package names.
+9. **`ci-spend-risk`** — Scans GitHub Actions workflow YAML files (`.github/workflows/*.yml` and `*.yaml`) for deterministic cost-blowup patterns that let autonomous coding agents run up unbounded CI bills: `push` triggers without `concurrency:` + `cancel-in-progress: true`, expensive `macos` runners (~10× Linux per-minute rate, escalated to `high` when combined with uncancelled `push`), larger runners (`-large`, `xlarge`, `-cores`/`core-`), missing `timeout-minutes` (6h default platform cap), and sub-daily `schedule:` crons — with the exact GitHub Actions budget hard-stop instructions in every fix.
 
 ## Example Output
 
