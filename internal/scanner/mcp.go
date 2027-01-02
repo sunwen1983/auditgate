@@ -133,6 +133,7 @@ func scanMCPFile(path string) ([]Finding, error) {
 		findings = append(findings, srv.checkSecrets(path, lines, line, name)...)
 		findings = append(findings, srv.checkOverPrivilege(path, line, name)...)
 		findings = append(findings, checkCommandSupplyChain(path, line, name, srv.fullCommand())...)
+		findings = append(findings, srv.checkMaliciousPackages(path, line, name)...)
 	}
 	return findings, nil
 }

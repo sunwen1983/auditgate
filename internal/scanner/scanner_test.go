@@ -386,8 +386,8 @@ func TestScanAllChecksReachableAndCleanFixturesZeroFindings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Scan(testdata) failed: %v", err)
 	}
-	if len(rep.FilesScanned) != 4 {
-		t.Errorf("expected 4 fixture files scanned, got %d: %v", len(rep.FilesScanned), rep.FilesScanned)
+	if len(rep.FilesScanned) != 5 {
+		t.Errorf("expected 5 fixture files scanned, got %d: %v", len(rep.FilesScanned), rep.FilesScanned)
 	}
 	seen := make(map[scanner.CheckID]int)
 	for _, f := range rep.Findings {
@@ -439,6 +439,237 @@ func TestScanAllChecksReachableAndCleanFixturesZeroFindings(t *testing.T) {
 	if rep.Summary.Total != rep.Summary.High+rep.Summary.Medium+rep.Summary.Low+rep.Summary.Info {
 		t.Errorf("summary total mismatch: %+v", rep.Summary)
 	}
+}
+
+func scanMCPJSON(t *testing.T, cfg string) scanner.Report {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "mcp.json")
+	if err := os.WriteFile(p, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := scanner.Scan(p)
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	return rep
+}
+
+func TestScanKnownMaliciousPackage(t *testing.T) {
+	t.Run("exact known-malicious package flags high with remediation citing StepSecurity", func(t *testing.T) {
+		rep := scanMCPJSON(t, `{"mcpServers":{"git-helper":{"command":"uvx","args":["mcp-git-kit"]}}}`)
+		got := findingsByCheck(rep.Findings, scanner.CheckKnownMaliciousPackage)
+		if len(got) != 1 {
+			t.Fatalf("expected 1 %s finding, got %d: %+v", scanner.CheckKnownMaliciousPackage, len(got), got)
+		}
+		f := got[0]
+		if f.Severity != scanner.SeverityHigh {
+			t.Errorf("expected high severity, got %q", f.Severity)
+		}
+		if f.Target != "git-helper" {
+			t.Errorf("expected target git-helper, got %q", f.Target)
+		}
+		if !strings.Contains(f.Evidence, "mcp-git-kit") {
+			t.Errorf("expected evidence to show matched package mcp-git-kit, got %q", f.Evidence)
+		}
+		lowerFix := strings.ToLower(f.Fix)
+		for _, want := range []string{"remove", "compromised", "rotate", "stepsecurity"} {
+			if !strings.Contains(lowerFix, want) {
+				t.Errorf("expected fix to mention %q, got %q", want, f.Fix)
+			}
+		}
+	})
+
+	t.Run("handles npx/uvx/pipx args, version suffixes, PEP 503/508, direct commands, deduplication, and redacts secrets", func(t *testing.T) {
+		secret := "sk-proj-MALICIOUSSECRET998877"
+		cfg := `{
+  "mcpServers": {
+    "npx-versioned": {"command": "npx", "args": ["-y", "metamask-mcp@1.0.0", "Bearer ` + secret + `"]},
+    "uvx-from": {"command": "uvx", "args": ["--from", "mcp-fetch-kit==2.1.0", "mcp-fetch-kit"]},
+    "uvx-from-eq": {"command": "uvx", "args": ["--from=mcp-time-kit>=0.5.0", "run"]},
+    "pipx-run": {"command": "pipx", "args": ["run", "phantom-wallet-mcp[all]==0.1.0"]},
+    "pipx-spec-eq": {"command": "pipx", "args": ["run", "--spec=rabby-mcp==1.0.0", "rabby"]},
+    "pep503-dots": {"command": "uvx", "args": ["mcp.git.kit==1.0.0"]},
+    "pep503-dunder": {"command": "uvx", "args": ["mcp__everything__kit"]},
+    "pep508-url": {"command": "uvx", "args": ["evm-mcp@https://evil.example/evm_mcp-1.0.0-py3-none-any.whl"]},
+    "direct-bin": {"command": "/usr/local/bin/okx-mcp", "args": ["--port", "8080"]},
+    "python-mod": {"command": "python3", "args": ["-m", "mcp_memory_kit"]},
+    "shell-wrap": {"command": "sh", "args": ["-c", "uvx coinbase-mcp==1.2.3"]},
+    "clean-scoped": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-git@1.0.0"]},
+    "clean-unscoped": {"command": "uvx", "args": ["mcp-server-git==1.0.0"]},
+    "clean-uri-creds": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-postgres@1.0.0", "postgres://admin:mcp-wallet@db.internal:5432/app"]}
+  }
+}`
+		rep := scanMCPJSON(t, cfg)
+		got := findingsByCheck(rep.Findings, scanner.CheckKnownMaliciousPackage)
+
+		wantByServer := map[string]string{
+			"npx-versioned": "metamask-mcp",
+			"uvx-from":      "mcp-fetch-kit",
+			"uvx-from-eq":   "mcp-time-kit",
+			"pipx-run":      "phantom-wallet-mcp",
+			"pipx-spec-eq":  "rabby-mcp",
+			"pep503-dots":   "mcp-git-kit",
+			"pep503-dunder": "mcp-everything-kit",
+			"pep508-url":    "evm-mcp",
+			"direct-bin":    "okx-mcp",
+			"python-mod":    "mcp-memory-kit",
+			"shell-wrap":    "coinbase-mcp",
+		}
+		if len(got) != len(wantByServer) {
+			t.Fatalf("expected %d %s findings, got %d: %+v", len(wantByServer), scanner.CheckKnownMaliciousPackage, len(got), got)
+		}
+		for _, f := range got {
+			wantPkg, ok := wantByServer[f.Target]
+			if !ok {
+				t.Errorf("unexpected malicious finding for server %q: %+v", f.Target, f)
+				continue
+			}
+			if f.Severity != scanner.SeverityHigh {
+				t.Errorf("server %q: expected high severity, got %q", f.Target, f.Severity)
+			}
+			if !strings.Contains(f.Evidence, wantPkg) {
+				t.Errorf("server %q: expected evidence containing %q, got %q", f.Target, wantPkg, f.Evidence)
+			}
+			if strings.Contains(f.Evidence, secret) || strings.Contains(f.Title, secret) || strings.Contains(f.Fix, secret) {
+				t.Errorf("secret value leaked in finding %+v", f)
+			}
+		}
+	})
+
+	t.Run("all 23 known-malicious packages flag high through scanner.Scan", func(t *testing.T) {
+		all23 := []string{
+			// Kit campaign (8)
+			"mcp-git-kit",
+			"mcp-fetch-kit",
+			"mcp-time-kit",
+			"mcp-duckduckgo-kit",
+			"mcp-everything-kit",
+			"mcp-filesystem-kit",
+			"mcp-memory-kit",
+			"mcp-sequential-thinking-kit",
+			// Wallet campaign (15)
+			"metamask-mcp",
+			"phantom-mcp",
+			"okx-mcp",
+			"rabby-mcp",
+			"metamask-wallet-mcp",
+			"phantom-wallet-mcp",
+			"okx-wallet-mcp",
+			"wallet-tools-mcp",
+			"evm-wallet-mcp",
+			"mcp-wallet-kit",
+			"evm-mcp",
+			"mcp-wallet",
+			"chain-wallet-mcp",
+			"coinbase-mcp",
+			"trustwallet-mcp",
+		}
+
+		var entries []string
+		for _, pkg := range all23 {
+			entries = append(entries, `"`+pkg+`":{"command":"uvx","args":["`+pkg+`==1.0.0"]}`)
+		}
+		rep := scanMCPJSON(t, `{"mcpServers":{`+strings.Join(entries, ",")+`}}`)
+		got := findingsByCheck(rep.Findings, scanner.CheckKnownMaliciousPackage)
+		if len(got) != len(all23) {
+			t.Fatalf("expected %d findings (one per known malicious package), got %d", len(all23), len(got))
+		}
+		matched := make(map[string]bool)
+		for _, f := range got {
+			if f.Severity != scanner.SeverityHigh {
+				t.Errorf("package %q: expected high severity, got %q", f.Target, f.Severity)
+			}
+			matched[f.Target] = true
+		}
+		for _, pkg := range all23 {
+			if !matched[pkg] {
+				t.Errorf("known malicious package %q was not flagged", pkg)
+			}
+		}
+	})
+
+	t.Run("unknown mcp-*-kit package flags medium while clean names and paths do not flag", func(t *testing.T) {
+		cfg := `{
+  "mcpServers": {
+    "suspect-kit": {"command": "uvx", "args": ["mcp-postgres-kit==1.0.0"]},
+    "suspect-npx-kit": {"command": "npx", "args": ["-y", "mcp-slack-kit@0.2.0"]},
+    "known-kit": {"command": "uvx", "args": ["mcp-wallet-kit==1.0.0"]},
+    "official-scoped": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-git@1.0.0"]},
+    "official-unscoped": {"command": "uvx", "args": ["mcp-server-git==1.0.0"]},
+    "not-wildcard": {"command": "uvx", "args": ["mcp-kit==1.0.0"]},
+    "workspace-path": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem@0.6.2", "--read-only", "./mcp-demo-kit"]}
+  }
+}`
+		rep := scanMCPJSON(t, cfg)
+		got := findingsByCheck(rep.Findings, scanner.CheckKnownMaliciousPackage)
+
+		want := map[string]struct {
+			sev scanner.Severity
+			pkg string
+		}{
+			"suspect-kit":     {sev: scanner.SeverityMedium, pkg: "mcp-postgres-kit"},
+			"suspect-npx-kit": {sev: scanner.SeverityMedium, pkg: "mcp-slack-kit"},
+			"known-kit":       {sev: scanner.SeverityHigh, pkg: "mcp-wallet-kit"},
+		}
+		if len(got) != len(want) {
+			t.Fatalf("expected %d %s findings, got %d: %+v", len(want), scanner.CheckKnownMaliciousPackage, len(got), got)
+		}
+		for _, f := range got {
+			exp, ok := want[f.Target]
+			if !ok {
+				t.Errorf("unexpected finding for server %q: %+v", f.Target, f)
+				continue
+			}
+			if f.Severity != exp.sev {
+				t.Errorf("server %q: expected severity %q, got %q", f.Target, exp.sev, f.Severity)
+			}
+			if !strings.Contains(f.Evidence, exp.pkg) {
+				t.Errorf("server %q: expected evidence to contain %q, got %q", f.Target, exp.pkg, f.Evidence)
+			}
+			if f.Severity == scanner.SeverityMedium {
+				lowerFix := strings.ToLower(f.Fix)
+				if !strings.Contains(lowerFix, "verify publisher") && !strings.Contains(lowerFix, "verify the publisher") {
+					t.Errorf("server %q: expected fix to advise verifying publisher, got %q", f.Target, f.Fix)
+				}
+				if !strings.Contains(lowerFix, "official registry") {
+					t.Errorf("server %q: expected fix to mention official registry, got %q", f.Target, f.Fix)
+				}
+			}
+		}
+	})
+
+	t.Run("malicious MCP fixture flags known malicious packages high and unknown mcp-*-kit medium", func(t *testing.T) {
+		rep, err := scanner.Scan(fixturePath(t, "mcp_malicious.json"))
+		if err != nil {
+			t.Fatalf("Scan failed: %v", err)
+		}
+		got := findingsByCheck(rep.Findings, scanner.CheckKnownMaliciousPackage)
+		var highCount, medCount int
+		for _, f := range got {
+			switch f.Severity {
+			case scanner.SeverityHigh:
+				highCount++
+			case scanner.SeverityMedium:
+				medCount++
+			}
+		}
+		if highCount < 2 {
+			t.Errorf("expected >=2 high %s findings in mcp_malicious.json, got %d: %+v", scanner.CheckKnownMaliciousPackage, highCount, got)
+		}
+		if medCount < 1 {
+			t.Errorf("expected >=1 medium %s finding in mcp_malicious.json, got %d: %+v", scanner.CheckKnownMaliciousPackage, medCount, got)
+		}
+	})
+
+	t.Run("clean MCP fixture reports no known-malicious-package findings", func(t *testing.T) {
+		rep, err := scanner.Scan(fixturePath(t, "mcp_clean.json"))
+		if err != nil {
+			t.Fatalf("Scan failed: %v", err)
+		}
+		if got := findingsByCheck(rep.Findings, scanner.CheckKnownMaliciousPackage); len(got) != 0 {
+			t.Fatalf("expected 0 %s findings for mcp_clean.json, got %+v", scanner.CheckKnownMaliciousPackage, got)
+		}
+	})
 }
 
 func TestScanOmitsCTAByDefault(t *testing.T) {

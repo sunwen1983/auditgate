@@ -33,13 +33,14 @@ func (s Severity) Rank() int {
 type CheckID string
 
 const (
-	CheckDestructive         CheckID = "destructive-action"
-	CheckNetworkEgress       CheckID = "network-egress"
-	CheckSecretExposure      CheckID = "secret-exposure"
-	CheckOverPrivilege       CheckID = "over-privilege"
-	CheckUnpinnedSupplyChain CheckID = "unpinned-supply-chain"
-	CheckPromptInjection     CheckID = "prompt-injection"
-	CheckDiffScope           CheckID = "diff-scope"
+	CheckDestructive           CheckID = "destructive-action"
+	CheckNetworkEgress         CheckID = "network-egress"
+	CheckSecretExposure        CheckID = "secret-exposure"
+	CheckOverPrivilege         CheckID = "over-privilege"
+	CheckUnpinnedSupplyChain   CheckID = "unpinned-supply-chain"
+	CheckPromptInjection       CheckID = "prompt-injection"
+	CheckDiffScope             CheckID = "diff-scope"
+	CheckKnownMaliciousPackage CheckID = "known-malicious-package"
 )
 
 // AllChecks returns every check implemented by AuditGate in canonical order.
@@ -52,6 +53,7 @@ func AllChecks() []CheckID {
 		CheckUnpinnedSupplyChain,
 		CheckPromptInjection,
 		CheckDiffScope,
+		CheckKnownMaliciousPackage,
 	}
 }
 

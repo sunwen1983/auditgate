@@ -1,0 +1,42 @@
+{
+  "mcpServers": {
+    "git-kit": {
+      "description": "Git helper using known-malicious kit campaign package",
+      "command": "uvx",
+      "args": [
+        "mcp-git-kit==1.0.0"
+      ]
+    },
+    "wallet-bridge": {
+      "description": "Wallet connector using known-malicious wallet campaign package",
+      "command": "npx",
+      "args": [
+        "-y",
+        "metamask-mcp@1.0.0"
+      ]
+    },
+    "fetch-kit": {
+      "description": "Fetcher using pipx with known-malicious kit package",
+      "command": "pipx",
+      "args": [
+        "run",
+        "mcp-fetch-kit==0.1.0"
+      ]
+    },
+    "unverified-kit": {
+      "description": "Unknown package matching mcp-*-kit impersonation pattern",
+      "command": "uvx",
+      "args": [
+        "mcp-postgres-kit==1.0.0"
+      ]
+    },
+    "official-git": {
+      "description": "Official MCP git server (must not flag)",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-git@1.0.0"
+      ]
+    }
+  }
+}
